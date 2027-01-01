@@ -16,6 +16,8 @@
 //                          302 it answers points at the real file.
 const http = require("http");
 const https = require("https");
+const http2 = require("http2");
+const zlib = require("zlib");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -255,7 +257,7 @@ setInterval(() => {
 // (op=download2 with the data-dl-token it was handed) and that POST answers a
 // 302 to the real file, on another host. This does the same two steps.
 const BROWSER_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 function request(target, options = {}) {
   return new Promise((resolve, reject) => {
@@ -269,13 +271,23 @@ function request(target, options = {}) {
     const req = client.request(parsed, { method: options.method || "GET", headers: options.headers || {} }, (response) => {
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
-      response.on("end", () =>
+      response.on("end", () => {
+        let body = Buffer.concat(chunks);
+        // A body served compressed (gzip, deflate or brotli) is read back plain.
+        const encoding = String(response.headers["content-encoding"] || "").toLowerCase();
+        try {
+          if (encoding === "gzip") body = zlib.gunzipSync(body);
+          else if (encoding === "deflate") body = zlib.inflateSync(body);
+          else if (encoding === "br") body = zlib.brotliDecompressSync(body);
+        } catch {
+          // A body that will not decompress is handed on as it arrived.
+        }
         resolve({
           status: response.statusCode || 0,
           headers: response.headers,
-          body: Buffer.concat(chunks).toString("utf8"),
-        }),
-      );
+          body: body.toString("utf8"),
+        });
+      });
     });
     req.on("error", reject);
     req.setTimeout(30000, () => req.destroy(new Error("page timeout")));
@@ -426,12 +438,117 @@ function top2PageGate(html, target) {
   return { post, platform };
 }
 
-// The gate refuses a POST that carries the cookies captured from the page GET
-// with "enable your browser cookies": the browser answers the gate without any
-// Cookie header at all (a credentials:'omit' fetch is accepted), so the first
-// call goes out without one and the page's cookies are only retried when the
-// gate itself asks for a browser cookie.
-async function top2GateCall(ajaxUrl, post, platform, cookieHeader, values, target) {
+// The gate refused both the bare server POST (HTTP 400 from what sits in front)
+// and a browser-like POST (a WordPress answer that says "enable your browser
+// cookies"), while the very same POST from a real fetch — from the very same
+// server address — succeeds. The client itself is what differs, so the gate is
+// called through a cascade of request shapes: HTTP/1.1 against HTTP/2, a
+// compressed body against an uncompressed one, a fresh user agent, with the
+// page's cookies and without. The first shape the gate accepts wins, and every
+// refusal is named in the error so a new shape is visible at once.
+function decodeBody(headers, buffer) {
+  const encoding = String((headers && (headers["content-encoding"] || headers["Content-Encoding"])) || "").toLowerCase();
+  try {
+    if (encoding === "gzip") return zlib.gunzipSync(buffer);
+    if (encoding === "deflate") return zlib.inflateSync(buffer);
+    if (encoding === "br") return zlib.brotliDecompressSync(buffer);
+  } catch {
+    // A body that will not decompress is handed on as it arrived.
+  }
+  return buffer;
+}
+
+function h2Request(target, headers, body) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(target);
+    } catch {
+      return reject(new Error("bad url"));
+    }
+    const session = http2.connect(parsed.origin);
+    session.on("error", reject);
+    const req = session.request({
+      ":method": "POST",
+      ":path": parsed.pathname + parsed.search,
+      ...headers,
+    });
+    req.setTimeout(30000, () => {
+      session.close();
+      reject(new Error("gate timeout"));
+    });
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("response", (responseHeaders) => {
+      req.on("end", () => {
+        session.close();
+        resolve({
+          status: Number(responseHeaders[":status"] || 0),
+          headers: responseHeaders,
+          body: decodeBody(responseHeaders, Buffer.concat(chunks)).toString("utf8"),
+        });
+      });
+    });
+    req.on("error", (error) => {
+      session.close();
+      reject(error);
+    });
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function top2GateHeaders(variant, encoded, cookieHeader, target, origin) {
+  const headers = {
+    "User-Agent": variant.newUa ? BROWSER_UA : OLD_BROWSER_UA,
+    Accept: "*/*",
+    "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+    "Content-Length": String(Buffer.byteLength(encoded)),
+    ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+    Referer: target,
+    ...(origin ? { Origin: origin } : {}),
+  };
+  if (variant.gzip) headers["Accept-Encoding"] = "gzip, deflate";
+  if (!variant.h2) {
+    // The site's own page fetch carries these; a POST to admin-ajax without
+    // them is read as a bot and refused, so they ride along exactly as the
+    // visitor's fetch would send them.
+    headers["Sec-Fetch-Dest"] = "empty";
+    headers["Sec-Fetch-Mode"] = "cors";
+    headers["Sec-Fetch-Site"] = "same-origin";
+  }
+  return headers;
+}
+
+const OLD_BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+const TOP2_GATE_VARIANTS = [
+  { label: "http1+gzip", h2: false, gzip: true, newUa: true, cookies: false },
+  { label: "http2+gzip", h2: true, gzip: true, newUa: true, cookies: false },
+  { label: "http1+gzip+cookies", h2: false, gzip: true, newUa: true, cookies: true },
+  { label: "http2+gzip+cookies", h2: true, gzip: true, newUa: true, cookies: true },
+  { label: "plain", h2: false, gzip: false, newUa: false, cookies: false },
+];
+
+// A gate that accepted one shape may have set its own session cookie in the
+// answer, so the shape's cookies ride on the next gate call (the question
+// answer) as well, beside whatever the page handed over.
+let top2GateCookie = "";
+
+function top2MergeCookie(extra) {
+  if (!extra) return top2GateCookie;
+  if (!top2GateCookie) return extra;
+  return `${top2GateCookie}; ${extra}`;
+}
+
+function top2RememberCookie(response) {
+  const fresh = [].concat(response.headers["set-cookie"] || []).map((cookie) => String(cookie).split(";")[0]).filter(Boolean);
+  if (fresh.length) top2GateCookie = top2MergeCookie(fresh.join("; "));
+}
+
+async function top2GateRequest(ajaxUrl, post, platform, cookies, values, target) {
   const body = new URLSearchParams();
   body.set("action", "top2_download_gate");
   body.set("post", post);
@@ -442,58 +559,45 @@ async function top2GateCall(ajaxUrl, post, platform, cookieHeader, values, targe
   try {
     origin = new URL(target).origin;
   } catch {}
-  const response = await request(ajaxUrl, {
-    method: "POST",
-    headers: {
-      "User-Agent": BROWSER_UA,
-      Accept: "*/*",
-      "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
-      "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-      "Content-Length": String(Buffer.byteLength(encoded)),
-      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-      Referer: target,
-      ...(origin ? { Origin: origin } : {}),
-      // The site's own page fetch carries these; a POST to admin-ajax without
-      // them is read as a bot and refused, so they ride along exactly as the
-      // visitor's fetch would send them.
-      "Sec-Fetch-Dest": "empty",
-      "Sec-Fetch-Mode": "cors",
-      "Sec-Fetch-Site": "same-origin",
-    },
-    body: encoded,
-  });
-  if (response.status >= 400) {
-    const snippet = String(response.body || "")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 160);
-    throw new Error(
-      `top2download gate answered HTTP ${response.status}${snippet ? ": " + snippet : ""}`,
-    );
+  const refusals = [];
+  for (const variant of TOP2_GATE_VARIANTS) {
+    const cookieHeader = top2MergeCookie(variant.cookies ? cookies || "" : "");
+    const headers = top2GateHeaders(variant, encoded, cookieHeader, target, origin);
+    let response;
+    try {
+      response = variant.h2
+        ? await h2Request(ajaxUrl, headers, encoded)
+        : await request(ajaxUrl, { method: "POST", headers, body: encoded });
+    } catch (error) {
+      refusals.push(`${variant.label}: ${String((error && error.message) || error)}`);
+      continue;
+    }
+    if (response.status >= 400) {
+      const snippet = String(response.body || "")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 160);
+      refusals.push(`${variant.label}: HTTP ${response.status}${snippet ? " — " + snippet : ""}`);
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(response.body || "");
+    } catch {
+      refusals.push(`${variant.label}: unreadable answer`);
+      continue;
+    }
+    if (!parsed || !parsed.success) {
+      const detail = parsed && parsed.data;
+      const reason = detail && typeof detail === "object" ? detail.message || detail.error : detail;
+      refusals.push(`${variant.label}: ${reason || "refused the request"}`);
+      continue;
+    }
+    top2RememberCookie(response);
+    return parsed.data || {};
   }
-  let parsed;
-  try {
-    parsed = JSON.parse(response.body || "");
-  } catch {
-    throw new Error("top2download gate returned an unreadable answer");
-  }
-  if (!parsed || !parsed.success) {
-    const detail = parsed && parsed.data;
-    const reason = detail && typeof detail === "object" ? detail.message || detail.error : detail;
-    throw new Error("top2download gate: " + (reason || "refused the request"));
-  }
-  return parsed.data || {};
-}
-
-async function top2GateRequest(ajaxUrl, post, platform, cookies, values, target) {
-  try {
-    return await top2GateCall(ajaxUrl, post, platform, "", values, target);
-  } catch (error) {
-    const message = String((error && error.message) || error);
-    if (!cookies || !/کوکی|cookie/i.test(message)) throw error;
-    return await top2GateCall(ajaxUrl, post, platform, cookies, values, target);
-  }
+  throw new Error("top2download gate refused every request shape — " + refusals.join(" | "));
 }
 
 function top2LinksFromHtml(html) {
