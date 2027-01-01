@@ -426,7 +426,12 @@ function top2PageGate(html, target) {
   return { post, platform };
 }
 
-async function top2GateRequest(ajaxUrl, post, platform, cookies, values, target) {
+// The gate refuses a POST that carries the cookies captured from the page GET
+// with "enable your browser cookies": the browser answers the gate without any
+// Cookie header at all (a credentials:'omit' fetch is accepted), so the first
+// call goes out without one and the page's cookies are only retried when the
+// gate itself asks for a browser cookie.
+function top2GateCall(ajaxUrl, post, platform, cookieHeader, values, target) {
   const body = new URLSearchParams();
   body.set("action", "top2_download_gate");
   body.set("post", post);
@@ -445,7 +450,7 @@ async function top2GateRequest(ajaxUrl, post, platform, cookies, values, target)
       "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
       "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
       "Content-Length": String(Buffer.byteLength(encoded)),
-      ...(cookies ? { Cookie: cookies } : {}),
+      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
       Referer: target,
       ...(origin ? { Origin: origin } : {}),
       // The site's own page fetch carries these; a POST to admin-ajax without
@@ -479,6 +484,16 @@ async function top2GateRequest(ajaxUrl, post, platform, cookies, values, target)
     throw new Error("top2download gate: " + (reason || "refused the request"));
   }
   return parsed.data || {};
+}
+
+async function top2GateRequest(ajaxUrl, post, platform, cookies, values, target) {
+  try {
+    return await top2GateCall(ajaxUrl, post, platform, "", values, target);
+  } catch (error) {
+    const message = String((error && error.message) || error);
+    if (!cookies || !/کوکی|cookie/i.test(message)) throw error;
+    return await top2GateCall(ajaxUrl, post, platform, cookies, values, target);
+  }
 }
 
 function top2LinksFromHtml(html) {
