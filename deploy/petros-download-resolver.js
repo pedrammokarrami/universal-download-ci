@@ -431,7 +431,7 @@ function top2PageGate(html, target) {
 // Cookie header at all (a credentials:'omit' fetch is accepted), so the first
 // call goes out without one and the page's cookies are only retried when the
 // gate itself asks for a browser cookie.
-function top2GateCall(ajaxUrl, post, platform, cookieHeader, values, target) {
+async function top2GateCall(ajaxUrl, post, platform, cookieHeader, values, target) {
   const body = new URLSearchParams();
   body.set("action", "top2_download_gate");
   body.set("post", post);
