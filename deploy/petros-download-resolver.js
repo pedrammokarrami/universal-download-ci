@@ -202,6 +202,28 @@ function proxyMedia(req, res, target) {
   if (req.headers.range) headers.Range = req.headers.range;
   const client = parsed.protocol === "http:" ? http : https;
   const upstream = client.get(parsed, { headers }, (response) => {
+    const status = response.statusCode || 200;
+    if (status >= 400) {
+      const chunks = [];
+      let size = 0;
+      response.on("data", (chunk) => {
+        if (size >= 32768) return;
+        chunks.push(chunk);
+        size += chunk.length;
+      });
+      response.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const text = raw
+          .replace(/<script[\s\S]*?<\/script>/gi, " ")
+          .replace(/<style[\s\S]*?<\/style>/gi, " ")
+          .replace(/<[^>]+>/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 300);
+        send(res, status, { error: `file host answered HTTP ${status}${text ? ": " + text : ""}` });
+      });
+      return;
+    }
     const out = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Expose-Headers": "content-length,content-range,accept-ranges,content-type,content-disposition",
@@ -210,7 +232,7 @@ function proxyMedia(req, res, target) {
     };
     if (response.headers["content-length"]) out["Content-Length"] = response.headers["content-length"];
     if (response.headers["content-range"]) out["Content-Range"] = response.headers["content-range"];
-    res.writeHead(response.statusCode || 200, out);
+    res.writeHead(status, out);
     response.pipe(res);
   });
   upstream.on("error", (error) => {
@@ -339,6 +361,201 @@ async function resolveFilekeeper(target) {
     }
   }
   throw new Error("filekeeper did not hand out a direct link");
+}
+
+// top2download.biz puts its file links behind a small page gate: a POST to
+// admin-ajax.php hands back a token and a question ("which number is larger" or
+// a sum), an answer with that token returns the download table, and the table's
+// data-parts attribute holds the direct files (usually several RAR parts).
+// The file host behind it refuses other countries with HTTP 503, so the answer
+// is given to the page with both the proxy URL and the direct link: the page
+// reads the direct link from the visitor's own address first.
+function decodeHtmlEntities(value) {
+  return String(value || "")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&#x0*27;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+
+function solveTop2Question(question) {
+  const text = String(question || "")
+    .replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)))
+    .replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)))
+    .trim();
+  const math = /^(\d+)\s*([+\-−×xX*÷/])\s*(\d+)\s*=\s*[؟?]?\s*$/.exec(text);
+  if (math) {
+    const a = Number(math[1]);
+    const b = Number(math[3]);
+    const op = math[2];
+    if (op === "+") return String(a + b);
+    if (op === "-" || op === "−") return a >= b ? String(a - b) : "";
+    if (op === "×" || op === "x" || op === "X" || op === "*") return String(a * b);
+    if (op === "÷" || op === "/") return b > 0 && a % b === 0 ? String(a / b) : "";
+  }
+  const pair = /(\d+)\s*(?:یا|or)\s*(\d+)/i.exec(text);
+  if (pair) {
+    const a = Number(pair[1]);
+    const b = Number(pair[2]);
+    const smaller = /کوچک|small|less|min/i.test(text);
+    const larger = /بزرگ|large|max|more/i.test(text);
+    if (smaller && !larger) return String(Math.min(a, b));
+    if (larger) return String(Math.max(a, b));
+  }
+  return "";
+}
+
+function top2AjaxUrl(html, target) {
+  const match = /["']ajaxurl["']\s*:\s*["']([^"']+)["']/.exec(html || "");
+  const raw = match ? decodeHtmlEntities(match[1]).replace(/\\\//g, "/") : "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  try {
+    return new URL("/wp-admin/admin-ajax.php", target).toString();
+  } catch {
+    return "";
+  }
+}
+
+function top2PageGate(html, target) {
+  const section = /<section\b[^>]*\bid=["']top2-downloads["'][^>]*>/i.exec(html || "");
+  const tag = section ? section[0] : "";
+  const post = attrOf(tag, "data-post") || (/["']post["']\s*:\s*["']?(\d+)/.exec(html || "") || [])[1] || "";
+  const platform =
+    attrOf(tag, "data-platform") || (/["']platform["']\s*:\s*["']([^"']+)["']/.exec(html || "") || [])[1] || "";
+  return { post, platform };
+}
+
+async function top2GateRequest(ajaxUrl, post, platform, cookies, values, target) {
+  const body = new URLSearchParams();
+  body.set("action", "top2_download_gate");
+  body.set("post", post);
+  if (platform) body.set("platform", platform);
+  for (const [key, value] of Object.entries(values || {})) body.set(key, String(value == null ? "" : value));
+  const encoded = body.toString();
+  let origin = "";
+  try {
+    origin = new URL(target).origin;
+  } catch {}
+  const response = await request(ajaxUrl, {
+    method: "POST",
+    headers: {
+      "User-Agent": BROWSER_UA,
+      Accept: "application/json, text/plain, */*",
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      "Content-Length": String(Buffer.byteLength(encoded)),
+      "X-Requested-With": "XMLHttpRequest",
+      ...(cookies ? { Cookie: cookies } : {}),
+      Referer: target,
+      ...(origin ? { Origin: origin } : {}),
+    },
+    body: encoded,
+  });
+  if (response.status >= 400) throw new Error(`top2download gate answered HTTP ${response.status}`);
+  let parsed;
+  try {
+    parsed = JSON.parse(response.body || "");
+  } catch {
+    throw new Error("top2download gate returned an unreadable answer");
+  }
+  if (!parsed || !parsed.success) {
+    const detail = parsed && parsed.data;
+    const reason = detail && typeof detail === "object" ? detail.message || detail.error : detail;
+    throw new Error("top2download gate: " + (reason || "refused the request"));
+  }
+  return parsed.data || {};
+}
+
+function top2LinksFromHtml(html) {
+  const tags = (html || "").match(/<button\b[^>]*\bserver-download\b[^>]*>/gi) || [];
+  const links = [];
+  const seen = new Set();
+  const add = (value) => {
+    const url = decodeHtmlEntities(value).trim();
+    if (/^https?:\/\//i.test(url) && !seen.has(url)) {
+      seen.add(url);
+      links.push(url);
+    }
+  };
+  for (const tag of tags) {
+    const parts = attrOf(tag, "data-parts");
+    if (!parts) continue;
+    try {
+      const list = JSON.parse(decodeHtmlEntities(parts));
+      if (Array.isArray(list)) for (const item of list) add(item);
+    } catch {}
+  }
+  if (!links.length) {
+    for (const tag of tags) {
+      const single = attrOf(tag, "data-download-url");
+      if (single && !/\.txt(\?|$)/i.test(decodeHtmlEntities(single))) add(single);
+    }
+  }
+  if (!links.length) {
+    for (const tag of tags) add(attrOf(tag, "data-download-url"));
+  }
+  return links;
+}
+
+async function resolveTop2Download(target) {
+  let pageUrl = target;
+  let page = null;
+  for (let hop = 0; hop < 4; hop += 1) {
+    page = await request(pageUrl, {
+      headers: { "User-Agent": BROWSER_UA, Accept: "text/html,application/xhtml+xml,*/*" },
+    });
+    if ([301, 302, 303, 307, 308].includes(page.status) && page.headers.location) {
+      const next = locationFrom(page.headers.location, pageUrl);
+      if (!next) break;
+      pageUrl = next;
+      continue;
+    }
+    break;
+  }
+  if (!page) throw new Error("top2download: the page did not answer");
+  if (page.status >= 400) throw new Error(`page answered HTTP ${page.status}`);
+  const html = page.body || "";
+  const cookies = cookieHeaderFrom(page);
+  const ajaxUrl = top2AjaxUrl(html, pageUrl);
+  const gate = top2PageGate(html, pageUrl);
+  if (!ajaxUrl || !gate.post) return resolveDownloadPage(pageUrl, false);
+  let data = await top2GateRequest(ajaxUrl, gate.post, gate.platform, cookies, {}, pageUrl);
+  let rows = data.html || "";
+  if (!rows) {
+    const mode = String(data.mode || "local").toLowerCase();
+    if (mode !== "local") {
+      throw new Error("this page asks for a browser security check (Turnstile) — open it once and paste a direct link");
+    }
+    const answer = solveTop2Question(data.question || "");
+    if (!answer) {
+      throw new Error("the page asked a security question that could not be read: " + String(data.question || "").slice(0, 90));
+    }
+    data = await top2GateRequest(
+      ajaxUrl,
+      gate.post,
+      gate.platform,
+      cookies,
+      { token: data.token || "", answer, turnstile: "" },
+      pageUrl,
+    );
+    rows = data.html || "";
+  }
+  if (!rows) throw new Error("top2download gate returned no download rows");
+  const links = top2LinksFromHtml(rows);
+  if (!links.length) throw new Error("no direct file link found on this page");
+  const parts = links.map((direct) => ({
+    url: mediaUrlFor(direct),
+    direct,
+    filename: nameFromDirect(direct, fileNameFromPage(rows, target)),
+  }));
+  if (parts.length === 1) return fileResult(parts[0].direct, parts[0].filename);
+  return {
+    url: parts[0].url,
+    direct: parts[0].direct,
+    filename: parts[0].filename,
+    parts,
+    region: "IR",
+  };
 }
 
 // File-hosting download pages: similar sites share the same pattern (a
@@ -1026,6 +1243,7 @@ async function resolveAny(target, wantAi) {
   const host = new URL(target).hostname.toLowerCase();
   if (/(^|\.)(youtube\.com|youtu\.be)$/i.test(host)) return resolveWithYtdlp(target);
   if (/(^|\.)filekeeper\.net$/.test(host) && !wantAi) return resolveFilekeeper(target);
+  if (/(^|\.)top2download\.biz$/i.test(host)) return resolveTop2Download(target);
   try {
     const known = await resolveKnownHost(target);
     if (known && known.url) {

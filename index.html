@@ -4848,7 +4848,7 @@ async function resolveMediaUrlNow(url, options = {}) {
       signal: AbortSignal.timeout(180000),
     });
     const payload = await response.json().catch(() => null);
-    if (response.ok && payload && payload.url) return { url: payload.url, name: payload.filename || name, statusUrl: payload.status || '', direct: payload.direct || '', mirrors: Array.isArray(payload.mirrors) ? payload.mirrors : [] };
+    if (response.ok && payload && payload.url) return { url: payload.url, name: payload.filename || name, statusUrl: payload.status || '', direct: payload.direct || '', mirrors: Array.isArray(payload.mirrors) ? payload.mirrors : [], parts: Array.isArray(payload.parts) ? payload.parts.filter((part) => part && part.url).map((part) => ({ url: part.url, direct: part.direct || '', name: part.filename || nameFromUrl(part.direct || part.url, name) })) : [] };
     if (payload && payload.error) resolverError = payload.error;
   } catch {}
   if (match) {
@@ -5414,8 +5414,26 @@ async function mirrorFits(url, total) {
 
 async function startJob(job, options = {}) {
   try {
-    const resolved = await resolveMediaUrl(job.url, options);
+    const resolved = job.resolved || await resolveMediaUrl(job.url, options);
+    job.resolved = null;
     if (job.canceled) return;
+    if (!job.part && !job.partsQueued && Array.isArray(resolved.parts) && resolved.parts.length > 1) {
+      job.partsQueued = true;
+      const [first, ...rest] = resolved.parts;
+      resolved.url = first.url || resolved.url;
+      resolved.direct = first.direct || '';
+      resolved.name = first.name || resolved.name;
+      resolved.mirrors = [];
+      resolved.statusUrl = '';
+      for (const part of rest.slice().reverse()) {
+        if (!part || !part.url) continue;
+        const partName = part.name || nameFromUrl(part.direct || part.url, 'download');
+        startDownload(part.direct || part.url, partName, {
+          part: true,
+          resolved: { url: part.url, direct: part.direct || '', name: partName, statusUrl: '', mirrors: [], parts: [] },
+        });
+      }
+    }
     if (resolved.name) job.name = resolved.name;
     updateActiveRow(job);
     await waitForServerMedia(job, resolved);
@@ -6117,12 +6135,14 @@ async function runDeepResearch() {
   }
 }
 
-function startDownload(rawUrl, nameHint) {
+function startDownload(rawUrl, nameHint, preset = null) {
   const url = String(rawUrl || '').trim();
   if (!url) return;
   wake();
   const when = schedTime && schedTime > Date.now() ? schedTime : 0;
-  const name = nameHint || nameFromUrl(url);
+  const presetResolved = preset && preset.resolved ? preset.resolved : null;
+  const partJob = Boolean(preset && preset.part);
+  const name = (presetResolved && presetResolved.name) || nameHint || nameFromUrl(url);
   const job = {
     id: uid(),
     url,
@@ -6137,9 +6157,13 @@ function startDownload(rawUrl, nameHint) {
     segments: [],
     controller: null,
     connections: CONNECTIONS,
-    // A scheduled download starts with no user gesture in hand, so it does not
-    // ask for a save location when it is added; it uses the page's storage.
-    picker: when ? null : pickSaveTarget(name),
+    // A scheduled download starts with no user gesture in hand, and a part added
+    // from a multi-part page joins the list on its own, so neither asks for a
+    // save location; they use the page's storage.
+    picker: preset || when ? null : pickSaveTarget(name),
+    resolved: presetResolved,
+    part: partJob,
+    aiTried: partJob,
     type: '',
     speed: 0,
     prep: 0,
