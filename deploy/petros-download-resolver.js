@@ -441,17 +441,32 @@ async function top2GateRequest(ajaxUrl, post, platform, cookies, values, target)
     method: "POST",
     headers: {
       "User-Agent": BROWSER_UA,
-      Accept: "application/json, text/plain, */*",
-      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      Accept: "*/*",
+      "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
+      "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
       "Content-Length": String(Buffer.byteLength(encoded)),
-      "X-Requested-With": "XMLHttpRequest",
       ...(cookies ? { Cookie: cookies } : {}),
       Referer: target,
       ...(origin ? { Origin: origin } : {}),
+      // The site's own page fetch carries these; a POST to admin-ajax without
+      // them is read as a bot and refused, so they ride along exactly as the
+      // visitor's fetch would send them.
+      "Sec-Fetch-Dest": "empty",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Site": "same-origin",
     },
     body: encoded,
   });
-  if (response.status >= 400) throw new Error(`top2download gate answered HTTP ${response.status}`);
+  if (response.status >= 400) {
+    const snippet = String(response.body || "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 160);
+    throw new Error(
+      `top2download gate answered HTTP ${response.status}${snippet ? ": " + snippet : ""}`,
+    );
+  }
   let parsed;
   try {
     parsed = JSON.parse(response.body || "");
