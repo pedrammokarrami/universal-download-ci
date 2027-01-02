@@ -2699,13 +2699,13 @@ async function deepResearch(query, options = {}) {
     if (agentSites.length === 0 || agentSites[0].score < 60) {
       const aliasText = await withTimeout(
         askAiText(
-          "You rename search terms for game download catalogs. Some catalogs disguise a game's real name. Answer with a JSON array of at most 2 alternate search terms, no prose.",
+          "You rename search terms for game download catalogs. Some catalogs disguise a game's real name under a codename (a GTA sequel may be filed as CODENAME-something). Answer with a JSON array of at most 3 alternate search terms: the sequel number in digits, the number spelled out, and a likely disguised codename form. No prose.",
           'Visitor request: "' + String(query).trim() +
             '"\nThe catalog search for it returned: ' +
             (agentSites.map((hit) => hit.title).join(" | ") || "nothing") +
             "\nSuggest alternate search terms these catalogs would file it under.",
           8000,
-          120,
+          160,
         ),
         10000,
         "",
@@ -2713,7 +2713,7 @@ async function deepResearch(query, options = {}) {
       const aliases = parseQueryList(aliasText)
         .map((term) => term.replace(/^site:\S+\s*/i, "").trim())
         .filter((term) => term && !askedTerms.some((seen) => seen.toLowerCase() === term.toLowerCase()));
-      for (const alias of aliases.slice(0, 2)) {
+      for (const alias of aliases.slice(0, 3)) {
         askedTerms.push(alias);
         collectAgentHits(await catalogSearch(alias));
       }
