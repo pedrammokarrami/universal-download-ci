@@ -2661,7 +2661,9 @@ async function deepResearch(query, options = {}) {
   // A catalog match answers in a few seconds with the game page named and the
   // check-and-paste way in, because no catalog hands out a direct file to a
   // script. When the catalogs answer nothing, the slow research loop runs.
-  if (exts.has("iso")) {
+  // A catalog match answers for any request, not only a console-game one: the
+  // catalogs' own search decides, and "codename" finds the disguised GTA VI.
+  {
     const agentHits = await Promise.all([
       withTimeout(pspkgSiteSearch(words.slice(0, 5).join(" ")), 8000, []),
       withTimeout(top2SiteSearch(words.slice(0, 5).join(" ")), 8000, []),
@@ -2699,8 +2701,9 @@ async function deepResearch(query, options = {}) {
         }
       }
       const gameKeep = /\.(iso|zip|rar|7z|bin|chd|pkg|img|cue|mds|mdf)$/i;
+      const keepFor = exts.has("iso") ? gameKeep : null;
       const quickResults = quickFiles
-        .filter((item) => gameKeep.test(String(item.name || "")))
+        .filter((item) => !keepFor || keepFor.test(String(item.name || "")))
         .sort((a, b) => b.score - a.score)
         .slice(0, 4)
         .map((item) => ({
@@ -2742,7 +2745,6 @@ async function deepResearch(query, options = {}) {
       };
     }
   }
-
   let queries = await planResearchQueries(query, breadth, learnings);
   // The planner's own words say what kind of file is wanted when the visitor's
   // two words do not ("GTA vi" planned "GTA VI game files").
