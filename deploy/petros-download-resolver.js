@@ -810,7 +810,7 @@ async function resolvePspkg(target) {
 // disguise match is remembered in catalog-hits.json, so the next identical
 // request is answered from memory when the network is less kind.
 const CATALOG_FILE = process.env.PETROS_CATALOG_FILE || path.join(__dirname, "catalog-hits.json");
-const pspkgProbeStats = { listings: 0, cards: 0, verified: 0, challenged: 0 };
+const pspkgProbeStats = { listings: 0, cards: 0, verified: 0, challenged: 0, anchors: 0, bytes: 0 };
 
 function catalogKey(words) {
   return words.slice().sort().join(" ");
@@ -871,6 +871,10 @@ async function pspkgSiteSearch(query, words) {
     try {
       const page = await request("https://pspkg.com" + path, { headers: { ...NAV_HEADERS } });
       if (!page || page.status >= 400) continue;
+      if (!pspkgProbeStats.bytes) {
+        pspkgProbeStats.bytes = String(page.body || "").length;
+        pspkgProbeStats.anchors = searchAnchors(page.body || "").length;
+      }
       pspkgProbeStats.listings += 1;
       for (const anchor of searchAnchors(page.body || "")) {
         const href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
@@ -2775,6 +2779,8 @@ async function deepResearch(query, options = {}) {
     pspkgProbeStats.cards = 0;
     pspkgProbeStats.verified = 0;
     pspkgProbeStats.challenged = 0;
+    pspkgProbeStats.anchors = 0;
+    pspkgProbeStats.bytes = 0;
     collectAgentHits(await pspkgSiteSearch(askedTerms[0], words));
     collectAgentHits(await top2SiteSearch(askedTerms[0]));
     // A disguise the search cannot crack is probed through the catalog's own
