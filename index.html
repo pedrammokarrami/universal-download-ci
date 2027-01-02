@@ -5483,7 +5483,7 @@ async function startJob(job, options = {}) {
       probe = await fetch(job.source, { headers: { Range: 'bytes=0-0' }, signal: AbortSignal.timeout(20000) });
     } catch (error) {
       if (job.canceled) return;
-      const direct = resolved.direct || '';
+      const direct = resolved.direct || job.source || job.url || '';
       const irOnly = resolved.region === 'IR' || /(^|\.)top2download\.com$/i.test(hostOf(direct));
       throw Object.assign(new Error(irOnly ? t('errIrOnly') : t('errNoAnswer')), { irLink: irOnly ? direct : '' });
     }
