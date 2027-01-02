@@ -859,7 +859,9 @@ async function pspkgSiteSearch(query, words) {
       if (!page || page.status >= 400) continue;
       const text = String(page.body || "").toLowerCase();
       const matched = words.filter((word) => text.includes(word));
-      if (matched.length === words.length) push(card.url, card.title);
+      // A page whose own words name the whole request is a verified match: the
+      // disguised title gets the full score when the agent ranks the hints.
+      if (matched.length === words.length) out.push({ ...card, probe: true });
     } catch {}
   }
   return out.slice(0, 4);
@@ -2713,11 +2715,12 @@ async function deepResearch(query, options = {}) {
         try {
           site = new URL(key).hostname.replace(/^www\./, "");
         } catch {}
-        const score = scoreCandidate(
-          { title: hit.title, name: hit.title, size: 0, downloads: 0 },
-          words,
-          exts,
-        );
+        const score =
+          scoreCandidate(
+            { title: hit.title, name: hit.title, size: 0, downloads: 0 },
+            words,
+            exts,
+          ) + (hit.probe ? 45 : 0);
         agentSites.push({ ...hit, url: key, site, score });
       }
     };
