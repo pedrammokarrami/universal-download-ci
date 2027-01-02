@@ -812,7 +812,9 @@ async function pspkgSiteSearch(query) {
     if (!page || page.status >= 400) return [];
     const out = [];
     for (const anchor of searchAnchors(page.body || "")) {
-      const href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
+      let href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
+      if (href.startsWith("/")) href = "https://pspkg.com" + href;
+      href = href.replace(/&amp;/g, "&").trim();
       if (!/^https?:\/\/(?:www\.)?pspkg\.com\/[^"'?]*\.html$/i.test(href)) continue;
       if (/\/download-/.test(href)) continue;
       if (out.some((row) => row.url === href)) continue;
@@ -835,7 +837,9 @@ async function top2SiteSearch(query) {
     if (!page || page.status >= 400) return [];
     const out = [];
     for (const anchor of searchAnchors(page.body || "")) {
-      const href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
+      let href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
+      if (href.startsWith("/")) href = "https://top2download.biz" + href;
+      href = href.replace(/&amp;/g, "&").trim();
       if (!/^https?:\/\/(?:www\.)?top2download\.biz\/[^"'?]+\/$/i.test(href)) continue;
       if (/\/(game|series|ps-file|tag|category|author)\//i.test(href)) continue;
       if (out.some((row) => row.url === href)) continue;
