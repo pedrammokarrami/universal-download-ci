@@ -2679,7 +2679,14 @@ async function deepResearch(query, options = {}) {
   }
 
   const results = [];
-  for (const item of ordered.slice(0, 12)) {
+  // A video container is never the game itself: for a game request the mp4/mkv
+  // "editions" that merely carry the name are dropped outright instead of
+  // ranking as the best files found.
+  const gameVideo = /\.(mp4|mkv|avi|webm|mov)$/i;
+  const rankedForResults = exts.has("iso")
+    ? ordered.filter((item) => !gameVideo.test(String(item.name || "")))
+    : ordered;
+  for (const item of rankedForResults.slice(0, 12)) {
     if (!(item.size > 0) && Date.now() < deadline) {
       const head = await withTimeout(rangedHead(item.direct), 6000, null);
       const size = head ? Number((/\/(\d+)\s*$/.exec(head.range || "") || [])[1] || 0) || Number(head.length) || 0 : 0;
@@ -2721,6 +2728,43 @@ async function deepResearch(query, options = {}) {
     };
   });
 
+  // The console catalogs keep the real game files behind a browser check
+  // (pspkg's Turnstile) or an Iranian-only server (top2download), so no direct
+  // file can come back from them; when one of their pages matches the request
+  // the answer names it as a site hint beside the file results, and the page
+  // points the visitor at the check-and-paste path.
+  const siteHints = [];
+  if (exts.has("iso")) {
+    const catalogQueries = [
+      "site:pspkg.com " + words.slice(0, 5).join(" "),
+      "site:top2download.biz " + words.slice(0, 5).join(" "),
+    ];
+    const catalogHits = await Promise.all(
+      catalogQueries.map((planned) => withTimeout(webSearch(planned, 4), 12000, [])),
+    );
+    const seenHint = new Set();
+    for (const list of catalogHits) {
+      for (const hit of list.slice(0, 4)) {
+        let host = "";
+        try {
+          host = new URL(hit.url).hostname.toLowerCase().replace(/^www\./, "");
+        } catch {
+          continue;
+        }
+        if (!/(^|\.)(pspkg\.com|top2download\.biz)$/i.test(host)) continue;
+        const key = hit.url.split("?")[0];
+        if (seenHint.has(key)) continue;
+        seenHint.add(key);
+        siteHints.push({
+          site: host,
+          url: key,
+          title: String(hit.title || "").replace(/\s+/g, " ").slice(0, 120),
+        });
+      }
+      if (siteHints.length >= 4) break;
+    }
+  }
+
   return {
     query,
     breadth,
@@ -2728,6 +2772,7 @@ async function deepResearch(query, options = {}) {
     rounds,
     queries: asked,
     learnings: learnings.slice(0, 8),
+    sites: siteHints,
     sources: {
       fmhy: { links: fmhyIndex().links.length, pages: fmhyIndex().pages, checked: used.fmhy },
       archive: used.archive,
