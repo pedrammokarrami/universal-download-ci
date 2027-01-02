@@ -5371,7 +5371,9 @@ function handleRunError(job, error) {
   updateActiveRow(job);
   renderSearch();
   // A failed download is asked about once: the resolver looks again with AI.
-  if (settings.aiFix && !job.aiTried && /^https?:/i.test(job.url || '') && !job.canceled) {
+  // A host that refuses every foreign address is not a link problem — the
+  // resolver already handed over the direct link — so it is not asked again.
+  if (settings.aiFix && !job.aiTried && !(error && error.irOnly) && /^https?:/i.test(job.url || '') && !job.canceled) {
     job.aiTried = true;
     job.status = 'probing';
     job.prep = 0;
@@ -5485,7 +5487,9 @@ async function startJob(job, options = {}) {
       if (job.canceled) return;
       const direct = resolved.direct || job.source || job.url || '';
       const irOnly = resolved.region === 'IR' || /(^|\.)top2download\.com$/i.test(hostOf(direct));
-      throw Object.assign(new Error(irOnly ? t('errIrOnly') : t('errNoAnswer')), { irLink: irOnly ? direct : '' });
+      // The AI link fix cannot help here: the resolver already handed over the
+      // direct link and the host itself refuses every address outside Iran.
+      throw Object.assign(new Error(irOnly ? t('errIrOnly') : t('errNoAnswer')), { irLink: irOnly ? direct : '', irOnly });
     }
     if (job.canceled) return;
     if (!probe.ok && probe.status !== 206) {
