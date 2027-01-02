@@ -2655,6 +2655,90 @@ async function deepResearch(query, options = {}) {
     }
   };
 
+  // The smart agent's fast pass: for a console-game request it goes straight to
+  // the catalogs that actually hold these files (pspkg, top2download) through
+  // their own search endpoints — no planner, no web engine, no archive loop.
+  // A catalog match answers in a few seconds with the game page named and the
+  // check-and-paste way in, because no catalog hands out a direct file to a
+  // script. When the catalogs answer nothing, the slow research loop runs.
+  if (exts.has("iso")) {
+    const agentHits = await Promise.all([
+      withTimeout(pspkgSiteSearch(words.slice(0, 5).join(" ")), 8000, []),
+      withTimeout(top2SiteSearch(words.slice(0, 5).join(" ")), 8000, []),
+    ]);
+    const agentSites = [];
+    const seenAgent = new Set();
+    for (const list of agentHits) {
+      for (const hit of list.slice(0, 4)) {
+        const key = hit.url.split("?")[0];
+        if (seenAgent.has(key)) continue;
+        seenAgent.add(key);
+        const score = scoreCandidate(
+          { title: hit.title, name: hit.title, size: 0, downloads: 0 },
+          words,
+          exts,
+        );
+        agentSites.push({ ...hit, url: key, score });
+      }
+      if (agentSites.length >= 4) break;
+    }
+    agentSites.sort((a, b) => b.score - a.score);
+    const matched = agentSites.filter((hit) => hit.score >= 25).slice(0, 3);
+    if (matched.length) {
+      // One quick archive pass beside the catalogs: a game the open web really
+      // carries (an older title, a mod) still rides on the answer as a file.
+      const quickFiles = [];
+      for (const archiveQuery of archiveQueries(query, exts).slice(0, 1)) {
+        const docs = await withTimeout(archiveSearch(archiveQuery, 8), 9000, []);
+        for (const item of docs.slice(0, 5)) {
+          for (const candidate of await archiveCandidates(item, words, exts)) quickFiles.push(candidate);
+        }
+      }
+      const gameKeep = /\.(iso|zip|rar|7z|bin|chd|pkg|img|cue|mds|mdf)$/i;
+      const quickResults = quickFiles
+        .filter((item) => gameKeep.test(String(item.name || "")))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 4)
+        .map((item) => ({
+          title: item.title || item.name,
+          name: item.name,
+          direct: item.direct,
+          url: mediaUrlFor(item.direct),
+          size: item.size || 0,
+          host: item.host || "archive.org",
+          source: item.source || "",
+          score: Math.round(item.score || 0),
+          downloads: item.downloads || 0,
+          reason: item.why || describeCandidate(item, words),
+        }));
+      return {
+        query,
+        breadth,
+        depth,
+        rounds: 0,
+        queries: asked,
+        learnings: [],
+        agent: {
+          mode: "catalog",
+          decision:
+            "The console catalogs hold this file behind a browser check or an Iranian-only server, so no direct file can be fetched by script; the game page was found on " +
+            matched.map((hit) => hit.site).join(", ") +
+            " and named below.",
+        },
+        sites: matched.map((hit) => ({ site: hit.site, url: hit.url, title: hit.title })),
+        sources: {
+          fmhy: { links: fmhyIndex().links.length, pages: fmhyIndex().pages, checked: 0 },
+          archive: quickResults.length,
+          web: 0,
+          pages: 0,
+          webLog: [],
+        },
+        took: Date.now() - startedAt,
+        results: quickResults,
+      };
+    }
+  }
+
   let queries = await planResearchQueries(query, breadth, learnings);
   // The planner's own words say what kind of file is wanted when the visitor's
   // two words do not ("GTA vi" planned "GTA VI game files").

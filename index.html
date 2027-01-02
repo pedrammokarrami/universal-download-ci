@@ -3894,6 +3894,7 @@ const STRINGS = {
     deepSearching: 'Researching the file hosts…', deepWorking: 'Searching the file hosts for real files — this usually takes 20 to 60 seconds.', deepNoResults: 'Nothing downloadable found for that request.',
     deepFound: 'best files found', deepDownload: 'Download this file',
     deepSiteHint: 'Found on {site} — its links sit behind a browser check: open it, complete the check, and paste the direct link here.',
+    deepAgentCatalog: 'Agent answered from the console catalogs — open a hint card below, complete the check, and paste the direct link.',
     nav_home: 'Downloads', nav_search: 'Search', nav_files: 'Files', nav_settings: 'Settings',
     searchPlaceholder: 'Search downloads and files',
     emptySearch: 'Nothing matches yet — type a name to search.',
@@ -3966,6 +3967,7 @@ const STRINGS = {
     deepSearching: 'دارد هاست‌های فایل را می‌کاود…', deepWorking: 'دارد میان هاست‌های فایل دنبال فایل‌های واقعی می‌گردد — معمولاً ۲۰ تا ۶۰ ثانیه طول می‌کشد.', deepNoResults: 'چیزی برای دانلود پیدا نشد.',
     deepFound: 'بهترین فایل پیدا شد', deepDownload: 'دانلود این فایل',
     deepSiteHint: 'روی {site} پیدا شد — لینکش پشت چک مرورگر است: بازش کن، چک را کامل کن و لینک مستقیم را همین‌جا پیست کن.',
+    deepAgentCatalog: 'ایجنت جستجو از کاتالوگ‌های کنسول جواب گرفت — کارت راهنمای پایین را باز کن، چک را کامل کن و لینک مستقیم را پیست کن.',
     nav_home: 'دانلودها', nav_search: 'جستجو', nav_files: 'فایل‌ها', nav_settings: 'تنظیمات',
     searchPlaceholder: 'جستجو در دانلودها و فایل‌ها',
     emptySearch: 'چیزی پیدا نشد — نامی تایپ کن.',
@@ -6224,6 +6226,8 @@ async function runDeepResearch() {
       else if (deepState.results.length) {
         const took = Math.round(((payload && payload.took) || 0) / 100) / 10;
         status.textContent = num(deepState.results.length) + ' ' + t('deepFound') + ' · ' + took + 's';
+      } else if (payload && payload.agent && deepState.sites.length) {
+        status.textContent = t('deepAgentCatalog');
       } else status.textContent = t('deepNoResults');
     }
   } catch {
