@@ -2673,12 +2673,16 @@ async function deepResearch(query, options = {}) {
         const key = hit.url.split("?")[0];
         if (seenAgent.has(key)) continue;
         seenAgent.add(key);
+        let site = "";
+        try {
+          site = new URL(key).hostname.replace(/^www\./, "");
+        } catch {}
         const score = scoreCandidate(
           { title: hit.title, name: hit.title, size: 0, downloads: 0 },
           words,
           exts,
         );
-        agentSites.push({ ...hit, url: key, score });
+        agentSites.push({ ...hit, url: key, site, score });
       }
       if (agentSites.length >= 4) break;
     }
