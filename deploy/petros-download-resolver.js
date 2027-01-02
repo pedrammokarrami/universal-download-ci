@@ -890,6 +890,31 @@ async function pspkgSiteSearch(query, words) {
     } catch {}
     if (cards.length >= 6) break;
   }
+  // A listing the browser reads but the server's shaped request does not: the
+  // same listing is tried once with the plain headers a bare fetch used to pass.
+  if (!cards.length) {
+    try {
+      const page = await request("https://pspkg.com/ps5/", {
+        headers: { "User-Agent": BROWSER_UA, Accept: "text/html" },
+      });
+      if (page && page.status < 400) {
+        pspkgProbeStats.listings += 1;
+        for (const anchor of searchAnchors(page.body || "")) {
+          const href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
+          if (href.startsWith("/")) href = "https://pspkg.com" + href;
+          if (!/^https?:\/\/(?:www\.)?pspkg\.com\/[^"'?]*\.html$/i.test(href)) continue;
+          if (/\/download-/.test(href) || seen.has(href)) continue;
+          const title = String(anchor.text || "").toLowerCase();
+          if (!probeWords.some((word) => title.includes(word))) continue;
+          if (cards.some((card) => card.url === href)) continue;
+          cards.push({ url: href, title: String(anchor.text || "").replace(/\s+/g, " ").slice(0, 120) });
+          if (cards.length >= 6) break;
+        }
+      } else if (page) {
+        pspkgProbeStats.challenged += 1;
+      }
+    } catch {}
+  }
   pspkgProbeStats.cards = cards.length;
   for (const card of cards.slice(0, 3)) {
     try {
