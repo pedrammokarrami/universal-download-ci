@@ -806,7 +806,36 @@ async function resolvePspkg(target) {
 // When the search comes up short the catalog's own listing pages are read and
 // the game pages behind their cards are opened: some games are filed under a
 // disguised name (GTA VI sits there as CODENAMEVI), and the page's own words
-// ("Grand Theft Auto VI" in its description) give the match away.
+// ("Grand Theft Auto VI" in its description) give the match away. Every verified
+// disguise match is remembered in catalog-hits.json, so the next identical
+// request is answered from memory when the network is less kind.
+const CATALOG_FILE = process.env.PETROS_CATALOG_FILE || path.join(__dirname, "catalog-hits.json");
+const pspkgProbeStats = { listings: 0, cards: 0, verified: 0, challenged: 0 };
+
+function catalogKey(words) {
+  return words.slice().sort().join(" ");
+}
+
+function loadCatalog() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CATALOG_FILE, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveCatalogHit(key, hit) {
+  if (!key || !hit || !hit.url) return;
+  const db = loadCatalog();
+  db[key] = { url: hit.url, title: hit.title || "", learnedAt: Date.now() };
+  try {
+    fs.writeFileSync(CATALOG_FILE, JSON.stringify(db, null, 2));
+  } catch {
+    // A read-only catalog file only costs the next request its instant answer.
+  }
+}
+
 async function pspkgSiteSearch(query, words) {
   const out = [];
   const seen = new Set();
@@ -829,23 +858,27 @@ async function pspkgSiteSearch(query, words) {
         push(anchor.href, anchor.text);
         if (out.length >= 4) break;
       }
+    } else if (page) {
+      pspkgProbeStats.challenged += 1;
     }
   } catch {}
   if (out.length >= 2 || !Array.isArray(words) || !words.length) return out.slice(0, 4);
   // The disguise probe: the listing pages, then the game pages behind the cards
   // whose titles share a word with the request.
   const cards = [];
+  const probeWords = words.slice();
   for (const path of ["/ps5/", "/ps4/", "/ps3/"]) {
     try {
       const page = await request("https://pspkg.com" + path, { headers: { ...NAV_HEADERS } });
       if (!page || page.status >= 400) continue;
+      pspkgProbeStats.listings += 1;
       for (const anchor of searchAnchors(page.body || "")) {
         const href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
         if (href.startsWith("/")) href = "https://pspkg.com" + href;
         if (!/^https?:\/\/(?:www\.)?pspkg\.com\/[^"'?]*\.html$/i.test(href)) continue;
         if (/\/download-/.test(href) || seen.has(href)) continue;
         const title = String(anchor.text || "").toLowerCase();
-        if (!words.some((word) => word.length >= 2 && title.includes(word))) continue;
+        if (!probeWords.some((word) => title.includes(word))) continue;
         if (cards.some((card) => card.url === href)) continue;
         cards.push({ url: href, title: String(anchor.text || "").replace(/\s+/g, " ").slice(0, 120) });
         if (cards.length >= 6) break;
@@ -853,15 +886,24 @@ async function pspkgSiteSearch(query, words) {
     } catch {}
     if (cards.length >= 6) break;
   }
+  pspkgProbeStats.cards = cards.length;
   for (const card of cards.slice(0, 3)) {
     try {
       const page = await request(card.url, { headers: { ...NAV_HEADERS } });
-      if (!page || page.status >= 400) continue;
+      if (!page || page.status >= 400) {
+        pspkgProbeStats.challenged += 1;
+        continue;
+      }
       const text = String(page.body || "").toLowerCase();
       const matched = words.filter((word) => text.includes(word));
       // A page whose own words name the whole request is a verified match: the
       // disguised title gets the full score when the agent ranks the hints.
-      if (matched.length === words.length) out.push({ ...card, probe: true });
+      if (matched.length === words.length) {
+        const hit = { ...card, probe: true };
+        out.push(hit);
+        saveCatalogHit(catalogKey(words), hit);
+        pspkgProbeStats.verified += 1;
+      }
     } catch {}
   }
   return out.slice(0, 4);
@@ -2725,6 +2767,14 @@ async function deepResearch(query, options = {}) {
       }
     };
     const askedTerms = [words.slice(0, 5).join(" ")];
+    // A disguise match the agent verified before answers from memory, even on a
+    // day the catalog's network is less kind to the server.
+    const learned = loadCatalog()[catalogKey(words)];
+    if (learned && learned.url) collectAgentHits([{ ...learned, probe: true }]);
+    pspkgProbeStats.listings = 0;
+    pspkgProbeStats.cards = 0;
+    pspkgProbeStats.verified = 0;
+    pspkgProbeStats.challenged = 0;
     collectAgentHits(await pspkgSiteSearch(askedTerms[0], words));
     collectAgentHits(await top2SiteSearch(askedTerms[0]));
     // A disguise the search cannot crack is probed through the catalog's own
@@ -2780,6 +2830,7 @@ async function deepResearch(query, options = {}) {
           archive: quickResults.length,
           web: 0,
           pages: 0,
+          pspkg: { ...pspkgProbeStats },
           webLog: [],
         },
         took: Date.now() - startedAt,
