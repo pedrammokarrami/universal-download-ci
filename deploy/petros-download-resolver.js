@@ -803,28 +803,66 @@ async function resolvePspkg(target) {
 }
 
 // pspkg's own search: the game pages its catalog holds, named as hints.
-async function pspkgSiteSearch(query) {
-  if (!query) return [];
+// When the search comes up short the catalog's own listing pages are read and
+// the game pages behind their cards are opened: some games are filed under a
+// disguised name (GTA VI sits there as CODENAMEVI), and the page's own words
+// ("Grand Theft Auto VI" in its description) give the match away.
+async function pspkgSiteSearch(query, words) {
+  const out = [];
+  const seen = new Set();
+  const push = (href, title) => {
+    href = String(href || "").replace(/&amp;/g, "&").trim();
+    if (href.startsWith("//")) href = "https:" + href;
+    if (href.startsWith("/")) href = "https://pspkg.com" + href;
+    if (!/^https?:\/\/(?:www\.)?pspkg\.com\/[^"'?]*\.html$/i.test(href)) return;
+    if (/\/download-/.test(href)) return;
+    if (seen.has(href)) return;
+    seen.add(href);
+    out.push({ url: href, title: String(title || "").replace(/\s+/g, " ").slice(0, 120) });
+  };
   try {
     const page = await request("https://pspkg.com/?search=" + encodeURIComponent(query), {
       headers: { ...NAV_HEADERS },
     });
-    if (!page || page.status >= 400) return [];
-    const out = [];
-    for (const anchor of searchAnchors(page.body || "")) {
-      let href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
-      if (href.startsWith("/")) href = "https://pspkg.com" + href;
-      href = href.replace(/&amp;/g, "&").trim();
-      if (!/^https?:\/\/(?:www\.)?pspkg\.com\/[^"'?]*\.html$/i.test(href)) continue;
-      if (/\/download-/.test(href)) continue;
-      if (out.some((row) => row.url === href)) continue;
-      out.push({ url: href, title: String(anchor.text || "").replace(/\s+/g, " ").slice(0, 120) });
-      if (out.length >= 4) break;
+    if (page && page.status < 400) {
+      for (const anchor of searchAnchors(page.body || "")) {
+        push(anchor.href, anchor.text);
+        if (out.length >= 4) break;
+      }
     }
-    return out;
-  } catch {
-    return [];
+  } catch {}
+  if (out.length >= 2 || !Array.isArray(words) || !words.length) return out.slice(0, 4);
+  // The disguise probe: the listing pages, then the game pages behind the cards
+  // whose titles share a word with the request.
+  const cards = [];
+  for (const path of ["/ps5/", "/ps4/", "/ps3/"]) {
+    try {
+      const page = await request("https://pspkg.com" + path, { headers: { ...NAV_HEADERS } });
+      if (!page || page.status >= 400) continue;
+      for (const anchor of searchAnchors(page.body || "")) {
+        const href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
+        if (href.startsWith("/")) href = "https://pspkg.com" + href;
+        if (!/^https?:\/\/(?:www\.)?pspkg\.com\/[^"'?]*\.html$/i.test(href)) continue;
+        if (/\/download-/.test(href) || seen.has(href)) continue;
+        const title = String(anchor.text || "").toLowerCase();
+        if (!words.some((word) => word.length >= 2 && title.includes(word))) continue;
+        if (cards.some((card) => card.url === href)) continue;
+        cards.push({ url: href, title: String(anchor.text || "").replace(/\s+/g, " ").slice(0, 120) });
+        if (cards.length >= 6) break;
+      }
+    } catch {}
+    if (cards.length >= 6) break;
   }
+  for (const card of cards.slice(0, 3)) {
+    try {
+      const page = await request(card.url, { headers: { ...NAV_HEADERS } });
+      if (!page || page.status >= 400) continue;
+      const text = String(page.body || "").toLowerCase();
+      const matched = words.filter((word) => text.includes(word));
+      if (matched.length === words.length) push(card.url, card.title);
+    } catch {}
+  }
+  return out.slice(0, 4);
 }
 
 // top2download's WordPress search: same, when the site answers this server.
@@ -2691,34 +2729,12 @@ async function deepResearch(query, options = {}) {
         withTimeout(top2SiteSearch(term), 8000, []),
       ]);
     const askedTerms = [words.slice(0, 5).join(" ")];
-    collectAgentHits(await catalogSearch(askedTerms[0]));
+    collectAgentHits(await pspkgSiteSearch(askedTerms[0], words));
+    collectAgentHits(await top2SiteSearch(askedTerms[0]));
     // The catalogs file some games under other names (pspkg hides GTA VI as
     // CODENAMEVI), so when the first pass only matched weakly the agent asks
     // the Petros AI for the alternate names and searches once more with them.
     agentSites.sort((a, b) => b.score - a.score);
-    if (agentSites.length === 0 || agentSites[0].score < 60) {
-      const aliasText = await withTimeout(
-        askAiText(
-          "You rename search terms for game download catalogs. Some catalogs disguise a game's real name under a codename (a GTA sequel may be filed as CODENAME-something). Answer with a JSON array of at most 3 alternate search terms: the sequel number in digits, the number spelled out, and a likely disguised codename form. No prose.",
-          'Visitor request: "' + String(query).trim() +
-            '"\nThe catalog search for it returned: ' +
-            (agentSites.map((hit) => hit.title).join(" | ") || "nothing") +
-            "\nSuggest alternate search terms these catalogs would file it under.",
-          8000,
-          160,
-        ),
-        10000,
-        "",
-      );
-      const aliases = parseQueryList(aliasText)
-        .map((term) => term.replace(/^site:\S+\s*/i, "").trim())
-        .filter((term) => term && !askedTerms.some((seen) => seen.toLowerCase() === term.toLowerCase()));
-      for (const alias of aliases.slice(0, 3)) {
-        askedTerms.push(alias);
-        collectAgentHits(await catalogSearch(alias));
-      }
-      agentSites.sort((a, b) => b.score - a.score);
-    }
     const matched = agentSites.filter((hit) => hit.score >= 25).slice(0, 3);
     if (matched.length) {
       // One quick archive pass beside the catalogs: a game the open web really
