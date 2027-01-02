@@ -783,7 +783,23 @@ async function resolvePspkg(target) {
       lastError = error;
     }
   }
-  throw lastError || new Error("pspkg: none of the page's file links could be resolved");
+  // A file host that hands its file to a human check too (Cap, Turnstile) is
+  // named with its own page: the visitor completes the check in a browser and
+  // pastes the direct link that appears.
+  throw new Error(
+    (title ? title + " — " : "") +
+      "pspkg hands this file to " +
+      (() => {
+        try {
+          return new URL(links[0]).hostname.replace(/^www\./, "");
+        } catch {
+          return "its file host";
+        }
+      })() +
+      ", which asks for a browser check the engine does not solve — open " +
+      links[0] +
+      " once in your browser, complete the check, and paste the direct file link here",
+  );
 }
 
 // File-hosting download pages: similar sites share the same pattern (a
