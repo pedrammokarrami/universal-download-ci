@@ -635,8 +635,20 @@ async function resolveTop2Download(target) {
   let pageUrl = target;
   let page = null;
   for (let hop = 0; hop < 4; hop += 1) {
+    // The page read rides with the headers a real navigation sends: the site's
+    // bot filter (Cloudflare) answered HTTP 418 to a bare page fetch.
     page = await request(pageUrl, {
-      headers: { "User-Agent": BROWSER_UA, Accept: "text/html,application/xhtml+xml,*/*" },
+      headers: {
+        "User-Agent": BROWSER_UA,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Accept-Encoding": "gzip, deflate",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": hop === 0 ? "none" : "same-origin",
+        "Sec-Fetch-User": "?1",
+      },
     });
     if ([301, 302, 303, 307, 308].includes(page.status) && page.headers.location) {
       const next = locationFrom(page.headers.location, pageUrl);
