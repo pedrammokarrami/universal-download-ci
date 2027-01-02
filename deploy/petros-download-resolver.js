@@ -258,6 +258,19 @@ setInterval(() => {
 // 302 to the real file, on another host. This does the same two steps.
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+// The headers a real browser navigation sends: a bare page fetch reads as a bot
+// to several sites (Cloudflare answered HTTP 418 to one bare page fetch).
+const NAV_HEADERS = {
+  "User-Agent": BROWSER_UA,
+  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
+  "Accept-Encoding": "gzip, deflate",
+  "Upgrade-Insecure-Requests": "1",
+  "Sec-Fetch-Dest": "document",
+  "Sec-Fetch-Mode": "navigate",
+  "Sec-Fetch-Site": "none",
+  "Sec-Fetch-User": "?1",
+};
 
 function request(target, options = {}) {
   return new Promise((resolve, reject) => {
@@ -639,15 +652,8 @@ async function resolveTop2Download(target) {
     // bot filter (Cloudflare) answered HTTP 418 to a bare page fetch.
     page = await request(pageUrl, {
       headers: {
-        "User-Agent": BROWSER_UA,
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Accept-Encoding": "gzip, deflate",
-        "Upgrade-Insecure-Requests": "1",
-        "Sec-Fetch-Dest": "document",
-        "Sec-Fetch-Mode": "navigate",
-        "Sec-Fetch-Site": hop === 0 ? "none" : "same-origin",
-        "Sec-Fetch-User": "?1",
+        ...NAV_HEADERS,
+        ...(hop ? { "Sec-Fetch-Site": "same-origin" } : {}),
       },
     });
     if ([301, 302, 303, 307, 308].includes(page.status) && page.headers.location) {
@@ -702,6 +708,82 @@ async function resolveTop2Download(target) {
     parts,
     region: "IR",
   };
+}
+
+// ------------------------------------------------------------- pspkg.com
+// pspkg.com is a PlayStation PKG/FPKG catalog (PS5, PS4, PS3, themes, tools,
+// save data). Its detail pages hand the file over through file hosts the
+// resolver already knows (a PS4 theme, for example, links vikingfile.com), so
+// those are read and resolved like any other page. The game files themselves
+// sit behind a Cloudflare Turnstile check the engine does not solve: a game or
+// download page answers with the download page named and the way in, never an
+// attempt to get around the check.
+const PSPKG_NOT_A_FILE =
+  /(^|\.)(facebook\.com|instagram\.com|twitter\.com|x\.com|t\.me|telegram\.me|telegram\.dog|youtube\.com|discord\.gg|googletagmanager\.com|cloudflare\.com|challenges\.cloudflare\.com|pkg-zone\.com)$/i;
+
+function pspkgTitle(html) {
+  const raw = decodeEntities(((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html || "") || [])[1] || "").trim());
+  return raw.replace(/\s*[-–|]\s*(Download.*|PSPKG)\s*$/i, "").trim();
+}
+
+async function resolvePspkg(target) {
+  let pageUrl = target;
+  let page = null;
+  for (let hop = 0; hop < 3; hop += 1) {
+    page = await request(pageUrl, { headers: { ...NAV_HEADERS } });
+    if ([301, 302, 303, 307, 308].includes(page.status) && page.headers.location) {
+      const next = locationFrom(page.headers.location, pageUrl);
+      if (!next) break;
+      pageUrl = next;
+      continue;
+    }
+    break;
+  }
+  if (!page) throw new Error("pspkg: the page did not answer");
+  if (page.status >= 400) throw new Error(`pspkg answered HTTP ${page.status}`);
+  const html = page.body || "";
+  const title = pspkgTitle(html);
+  // The detail pages' own download buttons that point at a real file host.
+  const links = [];
+  const seen = new Set();
+  for (const anchor of searchAnchors(html)) {
+    let href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
+    if (href.startsWith("//")) href = "https:" + href;
+    if (!/^https?:\/\//i.test(href)) continue;
+    let host = "";
+    try {
+      host = new URL(href).hostname.toLowerCase().replace(/^www\./, "");
+    } catch {
+      continue;
+    }
+    if (/(^|\.)pspkg\.com$/i.test(host) || PSPKG_NOT_A_FILE.test(host)) continue;
+    if (seen.has(href)) continue;
+    seen.add(href);
+    if (!isFmhyHost(host) && !FILE_EXT.test(href.split("?")[0])) continue;
+    links.push(href);
+    if (links.length >= 6) break;
+  }
+  if (!links.length) {
+    const downloadPage = (/https?:\/\/(?:www\.)?pspkg\.com\/[^"'\s<>]*download-[^"'\s<>]*\.html/i.exec(html) || [])[0] || "";
+    throw new Error(
+      (title ? title + " — " : "") +
+        "this pspkg page hides its files behind a browser security check (Cloudflare Turnstile) the engine does not solve — open " +
+        (downloadPage || "the download page on pspkg.com") +
+        " once in your browser, complete the check, and paste the direct file link(s) here",
+    );
+  }
+  let lastError = null;
+  for (const link of links.slice(0, 3)) {
+    try {
+      // The file-host page is resolved the same way a pasted link would be
+      // (probe, learned rule, generic form) — no AI, no media fallback.
+      const resolved = await resolveDownloadPage(link, false);
+      if (resolved && resolved.url) return resolved;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error("pspkg: none of the page's file links could be resolved");
 }
 
 // File-hosting download pages: similar sites share the same pattern (a
@@ -1095,6 +1177,8 @@ function learnRule(ctx, plan) {
 //   client  — the file is decrypted in the browser, so no server can fetch it
 const FMHY_HOSTS = [
   ["filekeeper.net", "builtin"],
+  ["top2download.biz", "site"],
+  ["pspkg.com", "site"],
   ["pixeldrain.com", "rewrite"],
   ["drive.google.com", "rewrite"],
   ["dropbox.com", "rewrite"],
@@ -1390,6 +1474,7 @@ async function resolveAny(target, wantAi) {
   if (/(^|\.)(youtube\.com|youtu\.be)$/i.test(host)) return resolveWithYtdlp(target);
   if (/(^|\.)filekeeper\.net$/.test(host) && !wantAi) return resolveFilekeeper(target);
   if (/(^|\.)top2download\.biz$/i.test(host)) return resolveTop2Download(target);
+  if (/(^|\.)pspkg\.com$/i.test(host)) return resolvePspkg(target);
   try {
     const known = await resolveKnownHost(target);
     if (known && known.url) {
@@ -2229,7 +2314,9 @@ async function fileLinksFromPage(pageUrl, pageTitle, words, exts, crawl) {
     if (host === new URL(pageUrl).hostname.toLowerCase().replace(/^www\./, "")) continue;
     const isFile = FILE_EXT.test(href.split("?")[0]);
     if (!isFile && host === "archive.org") continue;
-    if (!isFile && !FILE_HOST_LINK.test(host)) continue;
+    // A link to a file host the table knows (a page like vikingfile.com/f/…)
+    // is followed too: the resolver resolves it when the file is taken.
+    if (!isFile && !FILE_HOST_LINK.test(host) && !isFmhyHost(host)) continue;
     if (wanted.some((item) => item.href === href)) continue;
     wanted.push({ href, title: anchor.text || title });
     if (wanted.length >= 10) break;
