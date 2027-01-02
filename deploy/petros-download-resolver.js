@@ -802,6 +802,52 @@ async function resolvePspkg(target) {
   );
 }
 
+// pspkg's own search: the game pages its catalog holds, named as hints.
+async function pspkgSiteSearch(query) {
+  if (!query) return [];
+  try {
+    const page = await request("https://pspkg.com/?search=" + encodeURIComponent(query), {
+      headers: { ...NAV_HEADERS },
+    });
+    if (!page || page.status >= 400) return [];
+    const out = [];
+    for (const anchor of searchAnchors(page.body || "")) {
+      const href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
+      if (!/^https?:\/\/(?:www\.)?pspkg\.com\/[^"'?]*\.html$/i.test(href)) continue;
+      if (/\/download-/.test(href)) continue;
+      if (out.some((row) => row.url === href)) continue;
+      out.push({ url: href, title: String(anchor.text || "").replace(/\s+/g, " ").slice(0, 120) });
+      if (out.length >= 4) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// top2download's WordPress search: same, when the site answers this server.
+async function top2SiteSearch(query) {
+  if (!query) return [];
+  try {
+    const page = await request("https://top2download.biz/?s=" + encodeURIComponent(query), {
+      headers: { ...NAV_HEADERS },
+    });
+    if (!page || page.status >= 400) return [];
+    const out = [];
+    for (const anchor of searchAnchors(page.body || "")) {
+      const href = String(anchor.href || "").replace(/&amp;/g, "&").trim();
+      if (!/^https?:\/\/(?:www\.)?top2download\.biz\/[^"'?]+\/$/i.test(href)) continue;
+      if (/\/(game|series|ps-file|tag|category|author)\//i.test(href)) continue;
+      if (out.some((row) => row.url === href)) continue;
+      out.push({ url: href, title: String(anchor.text || "").replace(/\s+/g, " ").slice(0, 120) });
+      if (out.length >= 4) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 // File-hosting download pages: similar sites share the same pattern (a
 // token/countdown page that posts a form or links the file from script), so
 // the resolver tries three things in order and learns what worked:
@@ -2679,12 +2725,12 @@ async function deepResearch(query, options = {}) {
   }
 
   const results = [];
-  // A video container is never the game itself: for a game request the mp4/mkv
-  // "editions" that merely carry the name are dropped outright instead of
-  // ranking as the best files found.
-  const gameVideo = /\.(mp4|mkv|avi|webm|mov)$/i;
+  // A game request is answered with the game's own containers only: torrents,
+  // audio books and video "editions" that merely carry the name are dropped
+  // outright instead of ranking as the best files found.
+  const gameKeep = /\.(iso|zip|rar|7z|bin|chd|pkg|img|cue|mds|mdf)$/i;
   const rankedForResults = exts.has("iso")
-    ? ordered.filter((item) => !gameVideo.test(String(item.name || "")))
+    ? ordered.filter((item) => gameKeep.test(String(item.name || "")))
     : ordered;
   for (const item of rankedForResults.slice(0, 12)) {
     if (!(item.size > 0) && Date.now() < deadline) {
@@ -2730,36 +2776,24 @@ async function deepResearch(query, options = {}) {
 
   // The console catalogs keep the real game files behind a browser check
   // (pspkg's Turnstile) or an Iranian-only server (top2download), so no direct
-  // file can come back from them; when one of their pages matches the request
-  // the answer names it as a site hint beside the file results, and the page
-  // points the visitor at the check-and-paste path.
+  // file can come back from them; their own site search is asked directly (the
+  // web engines drop the site: operator) and a matching game page is named as a
+  // hint beside the file results — the page then points at the check-and-paste
+  // path.
   const siteHints = [];
   if (exts.has("iso")) {
-    const catalogQueries = [
-      "site:pspkg.com " + words.slice(0, 5).join(" "),
-      "site:top2download.biz " + words.slice(0, 5).join(" "),
-    ];
-    const catalogHits = await Promise.all(
-      catalogQueries.map((planned) => withTimeout(webSearch(planned, 4), 12000, [])),
-    );
+    const words5 = words.slice(0, 5).join(" ");
+    const catalogHits = await Promise.all([
+      withTimeout(pspkgSiteSearch(words5), 10000, []),
+      withTimeout(top2SiteSearch(words5), 10000, []),
+    ]);
     const seenHint = new Set();
     for (const list of catalogHits) {
       for (const hit of list.slice(0, 4)) {
-        let host = "";
-        try {
-          host = new URL(hit.url).hostname.toLowerCase().replace(/^www\./, "");
-        } catch {
-          continue;
-        }
-        if (!/(^|\.)(pspkg\.com|top2download\.biz)$/i.test(host)) continue;
         const key = hit.url.split("?")[0];
         if (seenHint.has(key)) continue;
         seenHint.add(key);
-        siteHints.push({
-          site: host,
-          url: key,
-          title: String(hit.title || "").replace(/\s+/g, " ").slice(0, 120),
-        });
+        siteHints.push({ site: new URL(key).hostname.replace(/^www\./, ""), url: key, title: hit.title });
       }
       if (siteHints.length >= 4) break;
     }
