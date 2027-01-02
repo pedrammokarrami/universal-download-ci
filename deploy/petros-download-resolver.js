@@ -2664,31 +2664,61 @@ async function deepResearch(query, options = {}) {
   // A catalog match answers for any request, not only a console-game one: the
   // catalogs' own search decides, and "codename" finds the disguised GTA VI.
   {
-    const agentHits = await Promise.all([
-      withTimeout(pspkgSiteSearch(words.slice(0, 5).join(" ")), 8000, []),
-      withTimeout(top2SiteSearch(words.slice(0, 5).join(" ")), 8000, []),
-    ]);
     const agentSites = [];
     const seenAgent = new Set();
-    for (const list of agentHits) {
-      for (const hit of list.slice(0, 4)) {
-        const key = hit.url.split("?")[0];
-        if (seenAgent.has(key)) continue;
-        seenAgent.add(key);
-        let site = "";
-        try {
-          site = new URL(key).hostname.replace(/^www\./, "");
-        } catch {}
-        const score = scoreCandidate(
-          { title: hit.title, name: hit.title, size: 0, downloads: 0 },
-          words,
-          exts,
-        );
-        agentSites.push({ ...hit, url: key, site, score });
+    const collectAgentHits = (lists) => {
+      for (const list of lists) {
+        for (const hit of list.slice(0, 4)) {
+          const key = hit.url.split("?")[0];
+          if (seenAgent.has(key)) continue;
+          seenAgent.add(key);
+          let site = "";
+          try {
+            site = new URL(key).hostname.replace(/^www\./, "");
+          } catch {}
+          const score = scoreCandidate(
+            { title: hit.title, name: hit.title, size: 0, downloads: 0 },
+            words,
+            exts,
+          );
+          agentSites.push({ ...hit, url: key, site, score });
+        }
       }
-      if (agentSites.length >= 4) break;
-    }
+    };
+    const catalogSearch = (term) =>
+      Promise.all([
+        withTimeout(pspkgSiteSearch(term), 8000, []),
+        withTimeout(top2SiteSearch(term), 8000, []),
+      ]);
+    const askedTerms = [words.slice(0, 5).join(" ")];
+    collectAgentHits(await catalogSearch(askedTerms[0]));
+    // The catalogs file some games under other names (pspkg hides GTA VI as
+    // CODENAMEVI), so when the first pass only matched weakly the agent asks
+    // the Petros AI for the alternate names and searches once more with them.
     agentSites.sort((a, b) => b.score - a.score);
+    if (agentSites.length === 0 || agentSites[0].score < 60) {
+      const aliasText = await withTimeout(
+        askAiText(
+          "You rename search terms for game download catalogs. Some catalogs disguise a game's real name. Answer with a JSON array of at most 2 alternate search terms, no prose.",
+          'Visitor request: "' + String(query).trim() +
+            '"\nThe catalog search for it returned: ' +
+            (agentSites.map((hit) => hit.title).join(" | ") || "nothing") +
+            "\nSuggest alternate search terms these catalogs would file it under.",
+          8000,
+          120,
+        ),
+        10000,
+        "",
+      );
+      const aliases = parseQueryList(aliasText)
+        .map((term) => term.replace(/^site:\S+\s*/i, "").trim())
+        .filter((term) => term && !askedTerms.some((seen) => seen.toLowerCase() === term.toLowerCase()));
+      for (const alias of aliases.slice(0, 2)) {
+        askedTerms.push(alias);
+        collectAgentHits(await catalogSearch(alias));
+      }
+      agentSites.sort((a, b) => b.score - a.score);
+    }
     const matched = agentSites.filter((hit) => hit.score >= 25).slice(0, 3);
     if (matched.length) {
       // One quick archive pass beside the catalogs: a game the open web really

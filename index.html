@@ -1849,26 +1849,7 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .bubble-status[hidden] { display: none; }
-  .bubble-site-hints {
-    max-width: 86vw; display: flex; flex-direction: column; gap: 6px; z-index: 7;
-  }
-  .bubble-site-hints[hidden] { display: none; }
-  .bubble-site-hint {
-    display: flex; flex-direction: column; gap: 2px; max-width: 86vw;
-    padding: 8px 14px; border-radius: 16px; text-decoration: none; cursor: pointer;
-    color: rgba(238, 245, 251, 0.92); background: rgba(26, 30, 34, 0.55);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 10px 24px rgba(0, 0, 0, 0.35);
-  }
-  .bubble-site-hint:active { transform: scale(0.98); }
-  .bubble-site-hint .hint-title {
-    font-size: 13px; font-weight: 650; letter-spacing: 0.2px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .bubble-site-hint .hint-note {
-    font-size: 11.5px; font-weight: 500; color: rgba(238, 245, 251, 0.7);
-  }
+  .bubble.is-hint .bubble-title { color: #ffd9a0; }
 
   .bubble-field {
     position: absolute; inset: 0; z-index: 3; overflow: hidden; touch-action: none;
@@ -3668,7 +3649,6 @@
           </form>
         </div>
         <p class="bubble-status" id="deepStatus" hidden></p>
-        <div class="bubble-site-hints" id="deepSites" hidden></div>
       </div>
       <div class="bubble-modes" id="deepModes" role="listbox" hidden></div>
       <div class="bubble-field" id="deepRows" role="list"></div>
@@ -3894,6 +3874,8 @@ const STRINGS = {
     deepSearching: 'Researching the file hosts…', deepWorking: 'Searching the file hosts for real files — this usually takes 20 to 60 seconds.', deepNoResults: 'Nothing downloadable found for that request.',
     deepFound: 'best files found', deepDownload: 'Download this file',
     deepSiteHint: 'Found on {site} — its links sit behind a browser check: open it, complete the check, and paste the direct link here.',
+    deepSiteShort: 'Open — its links need the site’s browser check.',
+    deepHintOpen: 'Open the page',
     deepAgentCatalog: 'Agent answered from the console catalogs — open a hint card below, complete the check, and paste the direct link.',
     nav_home: 'Downloads', nav_search: 'Search', nav_files: 'Files', nav_settings: 'Settings',
     searchPlaceholder: 'Search downloads and files',
@@ -3967,6 +3949,8 @@ const STRINGS = {
     deepSearching: 'دارد هاست‌های فایل را می‌کاود…', deepWorking: 'دارد میان هاست‌های فایل دنبال فایل‌های واقعی می‌گردد — معمولاً ۲۰ تا ۶۰ ثانیه طول می‌کشد.', deepNoResults: 'چیزی برای دانلود پیدا نشد.',
     deepFound: 'بهترین فایل پیدا شد', deepDownload: 'دانلود این فایل',
     deepSiteHint: 'روی {site} پیدا شد — لینکش پشت چک مرورگر است: بازش کن، چک را کامل کن و لینک مستقیم را همین‌جا پیست کن.',
+    deepSiteShort: 'باز کن — لینکش پشت چک مرورگر سایت است.',
+    deepHintOpen: 'باز کردن صفحه',
     deepAgentCatalog: 'ایجنت جستجو از کاتالوگ‌های کنسول جواب گرفت — کارت راهنمای پایین را باز کن، چک را کامل کن و لینک مستقیم را پیست کن.',
     nav_home: 'دانلودها', nav_search: 'جستجو', nav_files: 'فایل‌ها', nav_settings: 'تنظیمات',
     searchPlaceholder: 'جستجو در دانلودها و فایل‌ها',
@@ -5816,15 +5800,58 @@ function renderDeep() {
   field.replaceChildren();
   bubbleSim.nodes = [];
   bubbleDrag = null;
-  renderDeepSiteHints();
   const results = deepState.results.slice(0, 12);
-  if (!results.length) {
+  const hints = deepState.sites.slice(0, 3);
+  if (!results.length && !hints.length) {
     empty.hidden = false;
     empty.textContent = deepState.busy ? t('deepWorking') : deepState.asked ? t('deepNoResults') : t('deepEmpty');
     return;
   }
   empty.hidden = true;
-  const items = results.map((result, index) => {
+  const items = [];
+  // The console catalogs whose real files no search can auto-fetch (their links
+  // sit behind browser checks or an Iranian-only server) float in the same
+  // bubble field: same glass, an open glyph instead of a download, and a tap
+  // carries the visitor to the page whose check names the way in.
+  for (const [index, hint] of hints.entries()) {
+    const el = document.createElement('article');
+    el.className = 'bubble is-hint';
+    el.tabIndex = 0;
+    el.setAttribute('role', 'listitem');
+    el.dataset.hint = String(index);
+    const title = document.createElement('span');
+    title.className = 'bubble-title';
+    title.dir = 'auto';
+    title.textContent = hint.title || hint.site || '';
+    const meta = document.createElement('span');
+    meta.className = 'bubble-meta';
+    meta.dir = 'ltr';
+    meta.textContent = hint.site || '';
+    const why = document.createElement('span');
+    why.className = 'bubble-why';
+    why.dir = 'auto';
+    why.textContent = t('deepSiteShort');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'bubble-dl';
+    open.innerHTML = ICON.open;
+    open.setAttribute('aria-label', t('deepHintOpen') + ' — ' + (hint.title || hint.site || ''));
+    open.addEventListener('pointerdown', (event) => event.stopPropagation());
+    open.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (hint.url) window.open(hint.url, '_blank', 'noopener');
+    });
+    el.append(title, meta, why, open);
+    el.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        tapBubble(bubbleSim.nodes.find((node) => node.el === el));
+      }
+    });
+    field.append(el);
+    items.push({ el, size: 12 * 1024 * 1024, hint: true });
+  }
+  for (const [index, result] of results.entries()) {
     const el = document.createElement('article');
     el.className = 'bubble' + (index < 3 ? ' is-top' : '');
     el.tabIndex = 0;
@@ -5860,40 +5887,9 @@ function renderDeep() {
       }
     });
     field.append(el);
-    return { el, size: Number(result.size) || 0 };
-  });
+    items.push({ el, size: Number(result.size) || 0 });
+  }
   layoutBubbles(items);
-}
-
-// The console catalogs whose real files no search can auto-fetch (their links
-// sit behind browser checks or an Iranian-only server) show up as hints beside
-// the file bubbles: the game was found there, and the way in is named.
-function renderDeepSiteHints() {
-  const wrap = $('#deepSites');
-  if (!wrap) return;
-  wrap.replaceChildren();
-  const hints = deepState.sites.slice(0, 3);
-  if (!hints.length) {
-    wrap.hidden = true;
-    return;
-  }
-  wrap.hidden = false;
-  for (const hint of hints) {
-    const link = document.createElement('a');
-    link.className = 'bubble-site-hint';
-    link.href = hint.url || '';
-    link.target = '_blank';
-    link.rel = 'noopener';
-    link.dir = 'auto';
-    const title = document.createElement('span');
-    title.className = 'hint-title';
-    title.textContent = hint.title || hint.site || '';
-    const note = document.createElement('span');
-    note.className = 'hint-note';
-    note.textContent = t('deepSiteHint').replace('{site}', hint.site || '');
-    link.append(title, note);
-    wrap.append(link);
-  }
 }
 
 // Places the bubbles: radius from the file's size, positions on a golden-angle
@@ -6092,6 +6088,11 @@ function tapBubble(node) {
   }
   node.el.classList.add('is-selected');
   if (!bubbleSim.running) paintBubbles(performance.now());
+  if (node.el.dataset.hint !== undefined) {
+    const hint = deepState.sites[Number(node.el.dataset.hint)];
+    if (hint && hint.url) window.open(hint.url, '_blank', 'noopener');
+    return;
+  }
   askDownload(deepState.results[Number(node.el.dataset.index)]);
 }
 
