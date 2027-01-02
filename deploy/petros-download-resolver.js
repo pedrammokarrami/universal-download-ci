@@ -2704,36 +2704,28 @@ async function deepResearch(query, options = {}) {
   {
     const agentSites = [];
     const seenAgent = new Set();
-    const collectAgentHits = (lists) => {
-      for (const list of lists) {
-        for (const hit of list.slice(0, 4)) {
-          const key = hit.url.split("?")[0];
-          if (seenAgent.has(key)) continue;
-          seenAgent.add(key);
-          let site = "";
-          try {
-            site = new URL(key).hostname.replace(/^www\./, "");
-          } catch {}
-          const score = scoreCandidate(
-            { title: hit.title, name: hit.title, size: 0, downloads: 0 },
-            words,
-            exts,
-          );
-          agentSites.push({ ...hit, url: key, site, score });
-        }
+    const collectAgentHits = (list) => {
+      for (const hit of (Array.isArray(list) ? list : []).slice(0, 4)) {
+        const key = hit.url.split("?")[0];
+        if (seenAgent.has(key)) continue;
+        seenAgent.add(key);
+        let site = "";
+        try {
+          site = new URL(key).hostname.replace(/^www\./, "");
+        } catch {}
+        const score = scoreCandidate(
+          { title: hit.title, name: hit.title, size: 0, downloads: 0 },
+          words,
+          exts,
+        );
+        agentSites.push({ ...hit, url: key, site, score });
       }
     };
-    const catalogSearch = (term) =>
-      Promise.all([
-        withTimeout(pspkgSiteSearch(term), 8000, []),
-        withTimeout(top2SiteSearch(term), 8000, []),
-      ]);
     const askedTerms = [words.slice(0, 5).join(" ")];
     collectAgentHits(await pspkgSiteSearch(askedTerms[0], words));
     collectAgentHits(await top2SiteSearch(askedTerms[0]));
-    // The catalogs file some games under other names (pspkg hides GTA VI as
-    // CODENAMEVI), so when the first pass only matched weakly the agent asks
-    // the Petros AI for the alternate names and searches once more with them.
+    // A disguise the search cannot crack is probed through the catalog's own
+    // listings when the first pass only matched weakly.
     agentSites.sort((a, b) => b.score - a.score);
     const matched = agentSites.filter((hit) => hit.score >= 25).slice(0, 3);
     if (matched.length) {
