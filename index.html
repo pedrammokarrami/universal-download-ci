@@ -221,6 +221,8 @@
   .orb-btn.danger { color: var(--coral); --c: var(--coral); }
   .orb-btn.danger:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 22px rgba(255, 111, 111, 0.5), 0 0 0 1px rgba(255, 111, 111, 0.7); }
   .row-error { margin: 0; font-size: 11.5px; color: var(--coral); direction: ltr; text-align: start; word-break: break-word; }
+  .row-copy-link { display: inline-block; margin-top: 7px; padding: 4px 14px; border-radius: 999px; font: inherit; font-size: 11px; font-weight: 650; letter-spacing: 0.01em; color: #ffd9a0; background: rgba(255, 217, 160, 0.10); box-shadow: inset 0 0 0 1px rgba(255, 217, 160, 0.30); cursor: pointer; transition: background 160ms ease, transform 160ms ease; }
+  .row-copy-link:active { transform: scale(0.96); background: rgba(255, 217, 160, 0.18); }
   .file-badge {
     flex: none; padding: 4px 10px; border-radius: 999px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.03em;
     color: var(--emerald); background: rgba(63, 240, 184, 0.1); box-shadow: 0 0 0 1px rgba(63, 240, 184, 0.28), 0 0 16px -6px rgba(63, 240, 184, 0.5);
@@ -3893,6 +3895,10 @@ const STRINGS = {
     errCors: 'The target server did not allow this page to read the file (CORS). Paste a direct file link, or the download may still start in the browser.',
     errQuota: 'Not enough space left for this file — free some space and try again.',
     errNoRange: 'The server did not expose a size to this page; the file was fetched in one piece.',
+    errNoAnswer: 'The file server never answered the request — the host may be down or refusing this address.',
+    errIrOnly: 'This file sits on an Iranian server that only answers addresses inside Iran — every connection from outside is dropped. Turn the VPN off and open the direct link in the browser (copy it below), or download it on any device on an Iranian connection.',
+    copyDirect: 'Copy direct link',
+    copied: 'Copied.',
     completedOne: 'saved to the File Manager',
     getApp: 'Download apps',
     platformsKicker: 'Native apps',
@@ -3960,6 +3966,10 @@ const STRINGS = {
     errCors: 'سرور مقصد به این صفحه اجازهٔ خواندن فایل را نداد (CORS)؛ لینک مستقیم فایل بده یا ممکن است دانلود در مرورگر شروع شود.',
     errQuota: 'فضای کافی برای این فایل نمانده — کمی فضا خالی کنید و دوباره تلاش کنید.',
     errNoRange: 'سرور اندازهٔ فایل را به این صفحه نداد؛ فایل یک‌تکه گرفته شد.',
+    errNoAnswer: 'سرور فایل هیچ پاسخی نداد — شاید هاست خاموش است یا این آدرس را رد می‌کند.',
+    errIrOnly: 'این فایل روی یک سرور ایرانی است که فقط به آیپی‌های داخل ایران جواب می‌دهد و اتصال‌های خارج از ایران را قطع می‌کند. فیلترشکن را خاموش کن و لینک مستقیم را در مرورگر باز کن (پایین کپی کن)، یا روی هر دستگاهی که اینترنت ایرانی دارد دانلودش کن.',
+    copyDirect: 'کپی لینک مستقیم',
+    copied: 'کپی شد.',
     completedOne: 'در مدیر فایل ذخیره شد',
     getApp: 'دانلود برنامه‌ها',
     platformsKicker: 'برنامه‌های نیتیو',
@@ -4503,6 +4513,22 @@ function updateActiveRow(job) {
   if (job.status === 'failed' && job.error) {
     refs.error.hidden = false;
     refs.error.textContent = job.error;
+    // An Iran-only host hands the row a copyable direct link: with the VPN off
+    // the visitor's own Iranian address is the one connection that works.
+    if (job.irLink) {
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'row-copy-link';
+      copyBtn.textContent = t('copyDirect');
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(job.irLink || '');
+          copyBtn.textContent = t('copied');
+        } catch {}
+        setTimeout(() => { copyBtn.textContent = t('copyDirect'); }, 1800);
+      });
+      refs.error.appendChild(copyBtn);
+    }
   } else if (!refs.error.hidden) {
     refs.error.hidden = true;
     refs.error.textContent = '';
@@ -4848,7 +4874,7 @@ async function resolveMediaUrlNow(url, options = {}) {
       signal: AbortSignal.timeout(180000),
     });
     const payload = await response.json().catch(() => null);
-    if (response.ok && payload && payload.url) return { url: payload.url, name: payload.filename || name, statusUrl: payload.status || '', direct: payload.direct || '', mirrors: Array.isArray(payload.mirrors) ? payload.mirrors : [], parts: Array.isArray(payload.parts) ? payload.parts.filter((part) => part && part.url).map((part) => ({ url: part.url, direct: part.direct || '', name: part.filename || nameFromUrl(part.direct || part.url, name) })) : [] };
+    if (response.ok && payload && payload.url) return { url: payload.url, name: payload.filename || name, statusUrl: payload.status || '', direct: payload.direct || '', region: payload.region || '', mirrors: Array.isArray(payload.mirrors) ? payload.mirrors : [], parts: Array.isArray(payload.parts) ? payload.parts.filter((part) => part && part.url).map((part) => ({ url: part.url, direct: part.direct || '', name: part.filename || nameFromUrl(part.direct || part.url, name) })) : [] };
     if (payload && payload.error) resolverError = payload.error;
   } catch {}
   if (match) {
@@ -5336,6 +5362,7 @@ function handleRunError(job, error) {
   job.status = 'failed';
   job.speed = 0;
   const text = String((error && error.message) || error);
+  job.irLink = (error && error.irLink) || '';
   job.error = /Failed to fetch|NetworkError|Load failed/i.test(text)
     ? t('errCors')
     : /quota/i.test(text + ' ' + ((error && error.name) || ''))
@@ -5350,6 +5377,7 @@ function handleRunError(job, error) {
     job.prep = 0;
     job.speed = 0;
     job.error = '';
+    job.irLink = '';
     job.buffer = null;
     if (job.disk && !job.disk.picked) {
       removeDiskFile(job.id);
@@ -5430,7 +5458,7 @@ async function startJob(job, options = {}) {
         const partName = part.name || nameFromUrl(part.direct || part.url, 'download');
         startDownload(part.direct || part.url, partName, {
           part: true,
-          resolved: { url: part.url, direct: part.direct || '', name: partName, statusUrl: '', mirrors: [], parts: [] },
+          resolved: { url: part.url, direct: part.direct || '', name: partName, statusUrl: '', mirrors: [], parts: [], region: resolved.region || '' },
         });
       }
     }
@@ -5446,7 +5474,19 @@ async function startJob(job, options = {}) {
       job.source = resolved.direct;
     }
     updateActiveRow(job);
-    const probe = await fetch(job.source, { headers: { Range: 'bytes=0-0' } });
+    // A host that never answers at all — an Iranian file server drops every
+    // connection from outside Iran, so both the direct read and the server
+    // proxy blackhole — would hold the row forever: the probe is bounded and
+    // such a download fails at once with the way out, not an endless spinner.
+    let probe;
+    try {
+      probe = await fetch(job.source, { headers: { Range: 'bytes=0-0' }, signal: AbortSignal.timeout(20000) });
+    } catch (error) {
+      if (job.canceled) return;
+      const direct = resolved.direct || '';
+      const irOnly = resolved.region === 'IR' || /(^|\.)top2download\.com$/i.test(hostOf(direct));
+      throw Object.assign(new Error(irOnly ? t('errIrOnly') : t('errNoAnswer')), { irLink: irOnly ? direct : '' });
+    }
     if (job.canceled) return;
     if (!probe.ok && probe.status !== 206) {
       const detail = await probe.text().catch(() => '');
