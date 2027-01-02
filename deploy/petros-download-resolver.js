@@ -2703,6 +2703,7 @@ async function deepResearch(query, options = {}) {
       const gameKeep = /\.(iso|zip|rar|7z|bin|chd|pkg|img|cue|mds|mdf)$/i;
       const keepFor = exts.has("iso") ? gameKeep : null;
       const quickResults = quickFiles
+        .filter((item) => !/\.torrent$/i.test(String(item.name || "")))
         .filter((item) => !keepFor || keepFor.test(String(item.name || "")))
         .sort((a, b) => b.score - a.score)
         .slice(0, 4)
@@ -2729,7 +2730,7 @@ async function deepResearch(query, options = {}) {
           mode: "catalog",
           decision:
             "The console catalogs hold this file behind a browser check or an Iranian-only server, so no direct file can be fetched by script; the game page was found on " +
-            matched.map((hit) => hit.site).join(", ") +
+            [...new Set(matched.map((hit) => hit.site))].join(", ") +
             " and named below.",
         },
         sites: matched.map((hit) => ({ site: hit.site, url: hit.url, title: hit.title })),
